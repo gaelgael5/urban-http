@@ -99,7 +99,10 @@ def test_auth_bearer_inherited():
 
 def test_apikey_header():
     reqs = parse_postman(collection([{"request": {"method": "GET", "url": "https://e.com", "auth": {"type": "apikey", "apikey": [{"key": "key", "value": "X-Api-Key"}, {"key": "value", "value": "k123"}]}}}])).requests
-    assert header(reqs[0], "X-Api-Key") == "k123"
+    # L'auth apikey est portée par AuthSpec (posée par execute), plus aplatie en en-tête.
+    assert reqs[0].auth.kind == "apikey"
+    assert (reqs[0].auth.name, reqs[0].auth.location, reqs[0].auth.value) == ("X-Api-Key", "header", "k123")
+    assert header(reqs[0], "X-Api-Key") is None
 
 
 def test_variables_priority():

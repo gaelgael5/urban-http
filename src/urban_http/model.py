@@ -56,7 +56,9 @@ class BodySpec:
     file_path: Optional[str] = None
 
 
-AuthKind = Literal["basic", "bearer", "digest", "ntlm", "negotiate", "aws-sigv4"]
+AuthKind = Literal["basic", "bearer", "digest", "ntlm", "negotiate", "aws-sigv4", "apikey"]
+
+ApiKeyLocation = Literal["header", "query"]
 
 
 @dataclass
@@ -65,6 +67,10 @@ class AuthSpec:
     username: Optional[str] = None
     password: Optional[str] = None
     token: Optional[str] = None
+    # Clé d'API (kind="apikey") : nom de l'en-tête ou du paramètre, emplacement, secret.
+    name: Optional[str] = None
+    location: Optional[ApiKeyLocation] = None
+    value: Optional[str] = None
 
 
 @dataclass

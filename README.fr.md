@@ -62,6 +62,33 @@ print(resp.status, resp.text())
 Tout ce qui n'est pas reproductible est **signalé dans `warnings`** (jamais ignoré
 en silence) : chaque warning a un `code` stable, un `message` et un niveau.
 
+## Clés d'API
+
+Une clé d'API est portée par `AuthSpec` (et non par un en-tête ou un paramètre
+ordinaire) : l'hôte sait ainsi quelle partie de la requête est secrète et peut
+la masquer partout :
+
+```python
+from urban_http import AuthSpec, HttpRequestModel, auth_secrets, execute
+
+# En en-tête — la requête porte "X-API-Key: s3cret"
+req = HttpRequestModel(method="GET", url="https://api.example.com/items",
+                       auth=AuthSpec(kind="apikey", name="X-API-Key",
+                                     location="header", value="s3cret"))
+
+# Dans l'URL — la requête part vers .../items?api_key=s3cret (valeur encodée)
+req = HttpRequestModel(method="GET", url="https://api.example.com/items",
+                       auth=AuthSpec(kind="apikey", name="api_key",
+                                     location="query", value="s3cret"))
+
+auth_secrets(req)   # ["s3cret"] — les valeurs à masquer dans affichages et journaux
+```
+
+`execute()` ajoute l'en-tête (ou le paramètre d'URL) sans écraser celui déjà
+présent dans la requête. `auth_secrets()` rend aussi le jeton d'une auth
+`bearer` et le mot de passe + la forme Base64 d'une auth `basic`. Une collection
+Postman avec une auth `apikey` produit cet `AuthSpec` automatiquement.
+
 ## Variables
 
 ```python
@@ -147,7 +174,7 @@ exemples HTTP ciblent httpbin.org.
 ## Développement
 
 ```bash
-python -m pytest               # 199 tests : tokenizer, parser, Postman, variables,
+python -m pytest               # 210 tests : tokenizer, parser, Postman, variables,
                                # globbing, cookies, Digest, exécution, protocoles,
                                # options TLS/réseau, OpenAPI
 ```
@@ -159,7 +186,7 @@ paquet à chaque push / PR. Une version se publie sur PyPI en poussant un tag
 ## Couverture de curl
 
 - **HTTP/HTTPS** : requête, corps, multipart, globbing, redirections, retries,
-  timeout, auth Basic/Bearer/Digest, cookies (inline et fichiers Netscape),
+  timeout, auth Basic/Bearer/Digest/clé d'API, cookies (inline et fichiers Netscape),
   variables — plus l'import Postman. Détail : [docs/curl-use-cases.md](docs/curl-use-cases.fr.md).
 - **Autres protocoles** : SMTP, FTP/FTPS, SFTP, SCP, POP3, IMAP, MQTT, TFTP,
   FILE, SMB, WebSocket. Détail : [docs/protocols.md](docs/protocols.fr.md).

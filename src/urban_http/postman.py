@@ -164,7 +164,7 @@ def _build_request(item: dict, auth, substitute) -> HttpRequestModel:
         else:
             warnings.append(ParseWarning(code="unsupported-body-mode", message=f'Mode de corps Postman "{mode}" non pris en charge.', level="warning"))
 
-    auth_spec = _convert_auth(auth, substitute, headers, query, warnings)
+    auth_spec = _convert_auth(auth, substitute, warnings)
 
     for ev in item.get("event") or []:
         exec_lines = (ev.get("script") or {}).get("exec")
@@ -188,7 +188,7 @@ def _auth_param(section, key: str) -> Optional[str]:
     return None
 
 
-def _convert_auth(auth, substitute, headers, query, warnings) -> Optional[AuthSpec]:
+def _convert_auth(auth, substitute, warnings) -> Optional[AuthSpec]:
     if not isinstance(auth, dict) or not auth.get("type") or auth["type"] == "noauth":
         return None
     atype = auth["type"]
@@ -203,14 +203,8 @@ def _convert_auth(auth, substitute, headers, query, warnings) -> Optional[AuthSp
     if atype == "bearer":
         return AuthSpec(kind="bearer", token=get("token") or "")
     if atype == "apikey":
-        key = get("key") or ""
-        value = get("value") or ""
-        if (get("in") or "header") == "query":
-            query.append((key, value))
-            warnings.append(ParseWarning(code="apikey-query", message=f"Auth \"apikey\" en query string : vérifiez que l'URL finale contient {key}=...", level="info"))
-        elif key:
-            headers.append((key, value))
-        return None
+        location = "query" if (get("in") or "header") == "query" else "header"
+        return AuthSpec(kind="apikey", name=get("key") or "", location=location, value=get("value") or "")
     if atype == "digest":
         warnings.append(ParseWarning(code="digest-handshake", message="Auth Digest : la négociation challenge/réponse est gérée par execute() en deux requêtes.", level="info"))
         return AuthSpec(kind="digest", username=get("username"), password=get("password"))

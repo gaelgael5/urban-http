@@ -25,7 +25,7 @@ from .tokenize import tokenize, tokenize_full
 from .parse import parse_curl
 from .postman import is_postman_collection, parse_postman
 from .variables import parse_postman_environment
-from .execute import ExecuteResult, HttpResponse, PreparedRequest, auth_header, execute, prepare_request
+from .execute import ExecuteResult, HttpResponse, PreparedRequest, auth_header, auth_secrets, execute, prepare_request
 from .glob import GlobError, expand_curl_globs
 from .digest import build_digest_authorization, parse_digest_challenge
 from .cookies import cookies_for_url, parse_netscape_cookies
@@ -49,7 +49,7 @@ __all__ = [
     "AuthSpec", "BodySpec", "DataItem", "FormField", "HttpRequestModel", "ParseResult",
     "ParseWarning", "RequestOptions", "tokenize", "tokenize_full", "parse_curl",
     "is_postman_collection", "parse_postman", "parse_postman_environment",
-    "ExecuteResult", "HttpResponse", "PreparedRequest", "auth_header", "execute", "prepare_request",
+    "ExecuteResult", "HttpResponse", "PreparedRequest", "auth_header", "auth_secrets", "execute", "prepare_request",
     "GlobError", "expand_curl_globs", "build_digest_authorization", "parse_digest_challenge",
     "cookies_for_url", "parse_netscape_cookies", "ParsedCommand", "RunResult", "parse_command",
     "run", "ProtocolContext", "ProtocolRequest", "ProtocolResult", "execute_protocol",

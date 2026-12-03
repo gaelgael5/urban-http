@@ -15,7 +15,7 @@ from typing import Dict, List, Optional, Tuple
 
 from .cookies import cookies_for_url, parse_netscape_cookies
 from .digest import build_digest_authorization, parse_digest_challenge
-from .model import FileReader, HttpRequestModel
+from .model import AuthSpec, FileReader, HttpRequestModel
 from .net import build_connection_overrides, make_override_handlers, make_unix_socket_handler, read_limited
 
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
@@ -72,6 +72,60 @@ def auth_header(req: HttpRequestModel) -> Optional[Tuple[str, str]]:
     return None
 
 
+def auth_secrets(source) -> List[str]:
+    """Valeurs secrètes portées par l'authentification, pour que l'hôte les masque
+    dans ce qu'il affiche ou journalise.
+
+    Accepte une HttpRequestModel, un AuthSpec ou None. Rend la clé pour "apikey",
+    le jeton pour "bearer", le mot de passe et la forme encodée Basic pour "basic",
+    le mot de passe pour les autres genres qui en portent un. Liste vide sans auth.
+    """
+    auth = source.auth if isinstance(source, HttpRequestModel) else source
+    if auth is None:
+        return []
+    secrets: List[str] = []
+    if auth.kind == "apikey":
+        if auth.value:
+            secrets.append(auth.value)
+    elif auth.kind == "bearer":
+        if auth.token:
+            secrets.append(auth.token)
+    elif auth.password:
+        secrets.append(auth.password)
+        if auth.kind == "basic":
+            cred = f"{auth.username or ''}:{auth.password or ''}"
+            secrets.append(base64.b64encode(cred.encode()).decode("ascii"))
+    return secrets
+
+
+def _apply_api_key(auth: AuthSpec, headers: List[Tuple[str, str]], url: str, issues: List[str]) -> str:
+    """Pose la clé d'API (kind="apikey") en en-tête ou en paramètre d'URL.
+    Rend l'URL, modifiée pour l'emplacement "query". Ne journalise jamais la valeur.
+    """
+    name = auth.name or ""
+    if not name:
+        issues.append("Clé d'API : nom d'en-tête ou de paramètre vide, la clé n'est pas posée.")
+        return url
+    if not auth.value:
+        issues.append(f'Clé d\'API "{name}" : valeur vide, la clé n\'est pas posée.')
+        return url
+    location = auth.location or "header"
+    if location == "header":
+        if not any(n.lower() == name.lower() for n, _ in headers):
+            headers.append((name, auth.value))
+        return url
+    if location == "query":
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        parts = urlsplit(url)
+        if any(n == name for n, _ in parse_qsl(parts.query, keep_blank_values=True)):
+            return url
+        extra = urlencode([(name, auth.value)])
+        query = f"{parts.query}&{extra}" if parts.query else extra
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+    issues.append(f'Clé d\'API "{name}" : emplacement "{location}" inconnu (header ou query), la clé n\'est pas posée.')
+    return url
+
+
 def _read_file(path: str, file_reader: Optional[FileReader], issues: List[str]) -> Optional[bytes]:
     try:
         if file_reader is not None:
@@ -88,10 +142,14 @@ def _read_file(path: str, file_reader: Optional[FileReader], issues: List[str]) 
 def prepare_request(req: HttpRequestModel, file_reader: Optional[FileReader] = None) -> PreparedRequest:
     issues: List[str] = []
     headers: List[Tuple[str, str]] = list(req.headers)
+    url = req.url
 
     ah = auth_header(req)
     if ah and not any(n.lower() == "authorization" for n, _ in headers):
         headers.append(ah)
+
+    if req.auth and req.auth.kind == "apikey":
+        url = _apply_api_key(req.auth, headers, url, issues)
 
     # .netrc : identifiants pris dans le fichier netrc si aucune auth explicite
     if req.options.use_netrc and not any(n.lower() == "authorization" for n, _ in headers):
@@ -154,7 +212,7 @@ def prepare_request(req: HttpRequestModel, file_reader: Optional[FileReader] = N
         elif b.text is not None:
             body = b.text.encode()
 
-    return PreparedRequest(url=req.url, method=req.method, headers=headers, body=body, issues=issues)
+    return PreparedRequest(url=url, method=req.method, headers=headers, body=body, issues=issues)
 
 
 def _build_multipart(parts, file_reader, issues) -> Tuple[bytes, str]:

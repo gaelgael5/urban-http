@@ -61,6 +61,32 @@ print(resp.status, resp.text())
 Anything that cannot be reproduced is **reported in `warnings`** (never silently
 dropped): each warning has a stable `code`, a `message` and a level.
 
+## API keys
+
+An API key is carried by `AuthSpec` (not by an ordinary header or parameter), so
+the host knows which part of the request is secret and can mask it everywhere:
+
+```python
+from urban_http import AuthSpec, HttpRequestModel, auth_secrets, execute
+
+# In a header — the request carries "X-API-Key: s3cret"
+req = HttpRequestModel(method="GET", url="https://api.example.com/items",
+                       auth=AuthSpec(kind="apikey", name="X-API-Key",
+                                     location="header", value="s3cret"))
+
+# In the URL — the request goes to .../items?api_key=s3cret (value URL-encoded)
+req = HttpRequestModel(method="GET", url="https://api.example.com/items",
+                       auth=AuthSpec(kind="apikey", name="api_key",
+                                     location="query", value="s3cret"))
+
+auth_secrets(req)   # ["s3cret"] — the values to mask in logs and displays
+```
+
+`execute()` adds the header (or the URL parameter) without overwriting one
+already present in the request. `auth_secrets()` also returns the token of a
+`bearer` auth and the password + Base64 form of a `basic` auth. A Postman
+collection with `apikey` auth produces this `AuthSpec` automatically.
+
 ## Variables
 
 ```python
@@ -145,7 +171,7 @@ httpbin.org.
 ## Development
 
 ```bash
-python -m pytest               # 199 tests: tokenizer, parser, Postman, variables,
+python -m pytest               # 210 tests: tokenizer, parser, Postman, variables,
                                # globbing, cookies, Digest, execution, protocols,
                                # TLS/network options, OpenAPI
 ```
@@ -157,7 +183,7 @@ every push / PR. A version is published to PyPI by pushing a `vX.Y.Z` tag — se
 ## curl coverage
 
 - **HTTP/HTTPS**: request, body, multipart, globbing, redirects, retries,
-  timeout, Basic/Bearer/Digest auth, cookies (inline and Netscape files),
+  timeout, Basic/Bearer/Digest/API-key auth, cookies (inline and Netscape files),
   variables — plus Postman import. See [docs/curl-use-cases.md](docs/curl-use-cases.md).
 - **Other protocols**: SMTP, FTP/FTPS, SFTP, SCP, POP3, IMAP, MQTT, TFTP, FILE,
   SMB, WebSocket. See [docs/protocols.md](docs/protocols.md).
