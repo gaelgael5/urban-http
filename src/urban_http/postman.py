@@ -211,5 +211,20 @@ def _convert_auth(auth, substitute, warnings) -> Optional[AuthSpec]:
     if atype == "ntlm":
         warnings.append(ParseWarning(code="unsupported-auth", message="Auth NTLM : non prise en charge.", level="warning"))
         return AuthSpec(kind="ntlm", username=get("username"), password=get("password"))
+    if atype == "oauth2":
+        grant = (get("grant_type") or "").strip().lower().replace("-", "_")
+        if grant == "client_credentials":
+            client_auth = "body" if (get("client_authentication") or "").lower() == "body" else "basic"
+            return AuthSpec(
+                kind="oauth2-client-credentials",
+                token_url=get("accessTokenUrl") or "",
+                client_id=get("clientId") or "",
+                client_secret=get("clientSecret") or "",
+                scope=get("scope") or None,
+                audience=get("audience") or None,
+                client_auth=client_auth,
+            )
+        warnings.append(ParseWarning(code="unsupported-auth", message=f'Auth Postman "oauth2" (grant "{grant or "?"}") : seul le flux client_credentials est pris en charge.', level="warning"))
+        return None
     warnings.append(ParseWarning(code="unsupported-auth", message=f'Type d\'auth Postman "{atype}" non pris en charge : ajoutez l\'en-tête correspondant manuellement.', level="warning"))
     return None
