@@ -56,7 +56,13 @@ class BodySpec:
     file_path: Optional[str] = None
 
 
-AuthKind = Literal["basic", "bearer", "digest", "ntlm", "negotiate", "aws-sigv4"]
+AuthKind = Literal["basic", "bearer", "digest", "ntlm", "negotiate", "aws-sigv4", "apikey", "oauth2-client-credentials"]
+
+ApiKeyLocation = Literal["header", "query"]
+
+# Façon d'envoyer l'identifiant et le secret au point d'accès du jeton :
+# en-tête Authorization: Basic (défaut, RFC 6749 §2.3.1) ou corps du formulaire.
+OAuth2ClientAuth = Literal["basic", "body"]
 
 
 @dataclass
@@ -65,6 +71,17 @@ class AuthSpec:
     username: Optional[str] = None
     password: Optional[str] = None
     token: Optional[str] = None
+    # Clé d'API (kind="apikey") : nom de l'en-tête ou du paramètre, emplacement, secret.
+    name: Optional[str] = None
+    location: Optional[ApiKeyLocation] = None
+    value: Optional[str] = None
+    # OAuth2 client credentials (kind="oauth2-client-credentials").
+    token_url: Optional[str] = None
+    client_id: Optional[str] = None
+    client_secret: Optional[str] = None
+    scope: Optional[str] = None
+    audience: Optional[str] = None
+    client_auth: Optional[OAuth2ClientAuth] = None
 
 
 @dataclass

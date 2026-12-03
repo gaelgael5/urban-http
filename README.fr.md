@@ -62,6 +62,67 @@ print(resp.status, resp.text())
 Tout ce qui n'est pas reproductible est **signalé dans `warnings`** (jamais ignoré
 en silence) : chaque warning a un `code` stable, un `message` et un niveau.
 
+## Clés d'API
+
+Une clé d'API est portée par `AuthSpec` (et non par un en-tête ou un paramètre
+ordinaire) : l'hôte sait ainsi quelle partie de la requête est secrète et peut
+la masquer partout :
+
+```python
+from urban_http import AuthSpec, HttpRequestModel, auth_secrets, execute
+
+# En en-tête — la requête porte "X-API-Key: s3cret"
+req = HttpRequestModel(method="GET", url="https://api.example.com/items",
+                       auth=AuthSpec(kind="apikey", name="X-API-Key",
+                                     location="header", value="s3cret"))
+
+# Dans l'URL — la requête part vers .../items?api_key=s3cret (valeur encodée)
+req = HttpRequestModel(method="GET", url="https://api.example.com/items",
+                       auth=AuthSpec(kind="apikey", name="api_key",
+                                     location="query", value="s3cret"))
+
+auth_secrets(req)   # ["s3cret"] — les valeurs à masquer dans affichages et journaux
+```
+
+`execute()` ajoute l'en-tête (ou le paramètre d'URL) sans écraser celui déjà
+présent dans la requête. `auth_secrets()` rend aussi le jeton d'une auth
+`bearer` et le mot de passe + la forme Base64 d'une auth `basic`. Une collection
+Postman avec une auth `apikey` produit cet `AuthSpec` automatiquement.
+
+## OAuth2 client credentials
+
+`execute()` obtient lui-même le jeton (`POST` vers `token_url`, RFC 6749), le
+met en cache, le renouvelle 30 secondes avant son expiration et — sur un 401
+avec un jeton venu du cache — le jette, en redemande un une fois et rejoue
+l'appel une fois :
+
+```python
+from urban_http import AuthSpec, HttpRequestModel, TokenCache, execute
+
+req = HttpRequestModel(method="GET", url="https://api.example.com/items",
+                       auth=AuthSpec(kind="oauth2-client-credentials",
+                                     token_url="https://login.example.com/oauth/token",
+                                     client_id="my-client", client_secret="s3cret",
+                                     scope="read:items",                   # facultatif
+                                     audience="https://api.example.com"))  # facultatif
+
+result = execute(req)       # cache en mémoire du processus par défaut
+result.access_token         # le jeton utilisé — un secret, à masquer dans les journaux
+
+cache = TokenCache()        # ou un cache fourni par l'hôte
+result = execute(req, token_cache=cache)
+```
+
+L'identifiant et le secret du client partent vers le point d'accès du jeton en
+en-tête `Basic` (défaut de la RFC 6749) ; `client_auth="body"` les met dans le
+corps du formulaire. Le point d'accès suit les options de la requête (délai,
+TLS, proxy) mais les redirections n'y sont jamais suivies. Un échec lève
+`OAuth2TokenError` avec un `code` stable — `oauth2_token_http_error`,
+`oauth2_token_invalid_response` ou `oauth2_token_unreachable` — et un message
+qui ne contient jamais de secret. `auth_secrets()` rend le secret du client ;
+une auth Postman `oauth2` en `grant_type=client_credentials` est convertie
+automatiquement.
+
 ## Variables
 
 ```python
@@ -147,7 +208,7 @@ exemples HTTP ciblent httpbin.org.
 ## Développement
 
 ```bash
-python -m pytest               # 199 tests : tokenizer, parser, Postman, variables,
+python -m pytest               # 228 tests : tokenizer, parser, Postman, variables,
                                # globbing, cookies, Digest, exécution, protocoles,
                                # options TLS/réseau, OpenAPI
 ```
@@ -159,7 +220,8 @@ paquet à chaque push / PR. Une version se publie sur PyPI en poussant un tag
 ## Couverture de curl
 
 - **HTTP/HTTPS** : requête, corps, multipart, globbing, redirections, retries,
-  timeout, auth Basic/Bearer/Digest, cookies (inline et fichiers Netscape),
+  timeout, auth Basic/Bearer/Digest/clé d'API/OAuth2 client credentials, cookies
+  (inline et fichiers Netscape),
   variables — plus l'import Postman. Détail : [docs/curl-use-cases.md](docs/curl-use-cases.fr.md).
 - **Autres protocoles** : SMTP, FTP/FTPS, SFTP, SCP, POP3, IMAP, MQTT, TFTP,
   FILE, SMB, WebSocket. Détail : [docs/protocols.md](docs/protocols.fr.md).

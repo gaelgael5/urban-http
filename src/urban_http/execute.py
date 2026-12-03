@@ -4,18 +4,20 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import os
 import ssl
 import time
 import urllib.error
 import urllib.request
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Tuple
 
 from .cookies import cookies_for_url, parse_netscape_cookies
 from .digest import build_digest_authorization, parse_digest_challenge
-from .model import FileReader, HttpRequestModel
+from .model import AuthSpec, FileReader, HttpRequestModel, RequestOptions
+from .oauth2 import OAuth2TokenError, TokenCache, parse_token_response, token_cache_key
 from .net import build_connection_overrides, make_override_handlers, make_unix_socket_handler, read_limited
 
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
@@ -58,6 +60,9 @@ class ExecuteResult:
     response: HttpResponse
     attempts: int
     issues: List[str] = field(default_factory=list)
+    # Jeton OAuth2 utilisé pour l'appel (kind="oauth2-client-credentials") :
+    # un secret, que l'hôte doit masquer dans ce qu'il affiche ou journalise.
+    access_token: Optional[str] = None
 
 
 def auth_header(req: HttpRequestModel) -> Optional[Tuple[str, str]]:
@@ -70,6 +75,63 @@ def auth_header(req: HttpRequestModel) -> Optional[Tuple[str, str]]:
     if req.auth.kind == "bearer":
         return ("Authorization", f"Bearer {req.auth.token or ''}")
     return None
+
+
+def auth_secrets(source) -> List[str]:
+    """Valeurs secrètes portées par l'authentification, pour que l'hôte les masque
+    dans ce qu'il affiche ou journalise.
+
+    Accepte une HttpRequestModel, un AuthSpec ou None. Rend la clé pour "apikey",
+    le jeton pour "bearer", le mot de passe et la forme encodée Basic pour "basic",
+    le mot de passe pour les autres genres qui en portent un. Liste vide sans auth.
+    """
+    auth = source.auth if isinstance(source, HttpRequestModel) else source
+    if auth is None:
+        return []
+    secrets: List[str] = []
+    if auth.kind == "apikey":
+        if auth.value:
+            secrets.append(auth.value)
+    elif auth.kind == "bearer":
+        if auth.token:
+            secrets.append(auth.token)
+    elif auth.kind == "oauth2-client-credentials":
+        if auth.client_secret:
+            secrets.append(auth.client_secret)
+    elif auth.password:
+        secrets.append(auth.password)
+        if auth.kind == "basic":
+            cred = f"{auth.username or ''}:{auth.password or ''}"
+            secrets.append(base64.b64encode(cred.encode()).decode("ascii"))
+    return secrets
+
+
+def _apply_api_key(auth: AuthSpec, headers: List[Tuple[str, str]], url: str, issues: List[str]) -> str:
+    """Pose la clé d'API (kind="apikey") en en-tête ou en paramètre d'URL.
+    Rend l'URL, modifiée pour l'emplacement "query". Ne journalise jamais la valeur.
+    """
+    name = auth.name or ""
+    if not name:
+        issues.append("Clé d'API : nom d'en-tête ou de paramètre vide, la clé n'est pas posée.")
+        return url
+    if not auth.value:
+        issues.append(f'Clé d\'API "{name}" : valeur vide, la clé n\'est pas posée.')
+        return url
+    location = auth.location or "header"
+    if location == "header":
+        if not any(n.lower() == name.lower() for n, _ in headers):
+            headers.append((name, auth.value))
+        return url
+    if location == "query":
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        parts = urlsplit(url)
+        if any(n == name for n, _ in parse_qsl(parts.query, keep_blank_values=True)):
+            return url
+        extra = urlencode([(name, auth.value)])
+        query = f"{parts.query}&{extra}" if parts.query else extra
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+    issues.append(f'Clé d\'API "{name}" : emplacement "{location}" inconnu (header ou query), la clé n\'est pas posée.')
+    return url
 
 
 def _read_file(path: str, file_reader: Optional[FileReader], issues: List[str]) -> Optional[bytes]:
@@ -88,10 +150,14 @@ def _read_file(path: str, file_reader: Optional[FileReader], issues: List[str]) 
 def prepare_request(req: HttpRequestModel, file_reader: Optional[FileReader] = None) -> PreparedRequest:
     issues: List[str] = []
     headers: List[Tuple[str, str]] = list(req.headers)
+    url = req.url
 
     ah = auth_header(req)
     if ah and not any(n.lower() == "authorization" for n, _ in headers):
         headers.append(ah)
+
+    if req.auth and req.auth.kind == "apikey":
+        url = _apply_api_key(req.auth, headers, url, issues)
 
     # .netrc : identifiants pris dans le fichier netrc si aucune auth explicite
     if req.options.use_netrc and not any(n.lower() == "authorization" for n, _ in headers):
@@ -154,7 +220,7 @@ def prepare_request(req: HttpRequestModel, file_reader: Optional[FileReader] = N
         elif b.text is not None:
             body = b.text.encode()
 
-    return PreparedRequest(url=req.url, method=req.method, headers=headers, body=body, issues=issues)
+    return PreparedRequest(url=url, method=req.method, headers=headers, body=body, issues=issues)
 
 
 def _build_multipart(parts, file_reader, issues) -> Tuple[bytes, str]:
@@ -181,6 +247,46 @@ def _build_multipart(parts, file_reader, issues) -> Tuple[bytes, str]:
             chunks.append(b"\r\n")
     chunks.append(f"--{boundary}--\r\n".encode())
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+# Cache des jetons OAuth2 partagé par le processus (défaut de execute()).
+_process_token_cache = TokenCache()
+
+
+def _fetch_token(auth: AuthSpec, options: RequestOptions) -> Tuple[str, Optional[float]]:
+    """POST application/x-www-form-urlencoded vers token_url (RFC 6749, flux
+    client credentials). Suit les mêmes options que la requête (délai, TLS,
+    proxy), mais ne suit jamais une redirection : le secret du client ne doit
+    pas partir ailleurs. Rend (access_token, expires_in) ou lève OAuth2TokenError.
+    """
+    from urllib.parse import urlencode
+
+    form: List[Tuple[str, str]] = [("grant_type", "client_credentials")]
+    if auth.scope:
+        form.append(("scope", auth.scope))
+    if auth.audience:
+        form.append(("audience", auth.audience))
+    headers: List[Tuple[str, str]] = [
+        ("Content-Type", "application/x-www-form-urlencoded"),
+        ("Accept", "application/json"),
+    ]
+    if (auth.client_auth or "basic") == "body":
+        form.append(("client_id", auth.client_id or ""))
+        form.append(("client_secret", auth.client_secret or ""))
+    else:
+        cred = f"{auth.client_id or ''}:{auth.client_secret or ''}"
+        headers.append(("Authorization", "Basic " + base64.b64encode(cred.encode()).decode("ascii")))
+
+    token_req = HttpRequestModel(method="POST", url=auth.token_url or "", options=replace(options, follow_redirects=False))
+    opener = _build_opener(token_req)
+    prepared = PreparedRequest(url=token_req.url, method="POST", headers=headers, body=urlencode(form).encode())
+    timeout = options.timeout_ms / 1000 if options.timeout_ms else None
+    try:
+        response = _do_request(opener, prepared, timeout)
+    except (OSError, http.client.HTTPException) as e:
+        reason = getattr(e, "reason", None)
+        raise OAuth2TokenError("oauth2_token_unreachable", detail=str(reason) if reason is not None else str(e)) from e
+    return parse_token_response(response.status, response.body)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -265,11 +371,28 @@ def _do_request(opener, prepared: PreparedRequest, timeout: Optional[float], lim
     return HttpResponse(status=status or 0, reason=reason, headers=headers, body=body, url=prepared.url)
 
 
-def execute(req: HttpRequestModel, file_reader: Optional[FileReader] = None) -> ExecuteResult:
+def execute(req: HttpRequestModel, file_reader: Optional[FileReader] = None, token_cache=None) -> ExecuteResult:
     prepared = prepare_request(req, file_reader)
     issues = list(prepared.issues)
     opener = _build_opener(req)
     timeout = req.options.timeout_ms / 1000 if req.options.timeout_ms else None
+
+    # OAuth2 client credentials : jeton pris dans le cache ou demandé au
+    # point d'accès, puis posé en Authorization: Bearer.
+    oauth = req.auth if req.auth and req.auth.kind == "oauth2-client-credentials" else None
+    access_token: Optional[str] = None
+    token_from_cache = False
+    cache = None
+    cache_key = ""
+    if oauth and not any(n.lower() == "authorization" for n, _ in prepared.headers):
+        cache = token_cache if token_cache is not None else _process_token_cache
+        cache_key = token_cache_key(oauth)
+        access_token = cache.get(cache_key)
+        token_from_cache = access_token is not None
+        if access_token is None:
+            access_token, expires_in = _fetch_token(oauth, req.options)
+            cache.set(cache_key, access_token, expires_in)
+        prepared.headers.append(("Authorization", f"Bearer {access_token}"))
 
     max_attempts = 1 + max(0, req.options.retry or 0)
     attempt = 0
@@ -284,13 +407,24 @@ def execute(req: HttpRequestModel, file_reader: Optional[FileReader] = None) -> 
                 retried = _answer_digest(req, prepared, response, opener, timeout, issues)
                 if retried is not None:
                     response = retried
+            # Jeton venu du cache peut-être périmé : jeté, redemandé une fois,
+            # l'appel rejoué une fois. Un second 401 est rendu tel quel.
+            if response.status == 401 and oauth and token_from_cache:
+                token_from_cache = False
+                cache.discard(cache_key)
+                access_token, expires_in = _fetch_token(oauth, req.options)
+                cache.set(cache_key, access_token, expires_in)
+                new_headers = [(n, v) for n, v in prepared.headers if n.lower() != "authorization"]
+                new_headers.append(("Authorization", f"Bearer {access_token}"))
+                prepared = PreparedRequest(prepared.url, prepared.method, new_headers, prepared.body, issues)
+                response = _do_request(opener, prepared, timeout, req.options.limit_rate)
             if attempt < max_attempts and response.status in RETRYABLE_STATUS:
                 time.sleep(_retry_delay(req, attempt))
                 continue
-            return ExecuteResult(response=response, attempts=attempt, issues=issues)
+            return ExecuteResult(response=response, attempts=attempt, issues=issues, access_token=access_token)
         except Exception as e:  # noqa: BLE001
             last_error = e
-            if attempt < max_attempts:
+            if attempt < max_attempts and not isinstance(e, OAuth2TokenError):
                 time.sleep(_retry_delay(req, attempt))
                 continue
             raise

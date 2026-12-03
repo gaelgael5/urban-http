@@ -61,6 +61,64 @@ print(resp.status, resp.text())
 Anything that cannot be reproduced is **reported in `warnings`** (never silently
 dropped): each warning has a stable `code`, a `message` and a level.
 
+## API keys
+
+An API key is carried by `AuthSpec` (not by an ordinary header or parameter), so
+the host knows which part of the request is secret and can mask it everywhere:
+
+```python
+from urban_http import AuthSpec, HttpRequestModel, auth_secrets, execute
+
+# In a header — the request carries "X-API-Key: s3cret"
+req = HttpRequestModel(method="GET", url="https://api.example.com/items",
+                       auth=AuthSpec(kind="apikey", name="X-API-Key",
+                                     location="header", value="s3cret"))
+
+# In the URL — the request goes to .../items?api_key=s3cret (value URL-encoded)
+req = HttpRequestModel(method="GET", url="https://api.example.com/items",
+                       auth=AuthSpec(kind="apikey", name="api_key",
+                                     location="query", value="s3cret"))
+
+auth_secrets(req)   # ["s3cret"] — the values to mask in logs and displays
+```
+
+`execute()` adds the header (or the URL parameter) without overwriting one
+already present in the request. `auth_secrets()` also returns the token of a
+`bearer` auth and the password + Base64 form of a `basic` auth. A Postman
+collection with `apikey` auth produces this `AuthSpec` automatically.
+
+## OAuth2 client credentials
+
+`execute()` fetches the token itself (`POST` to `token_url`, RFC 6749), caches
+it, renews it 30 seconds before expiry, and — on a 401 with a cached token —
+discards it, fetches a new one once and replays the call once:
+
+```python
+from urban_http import AuthSpec, HttpRequestModel, TokenCache, execute
+
+req = HttpRequestModel(method="GET", url="https://api.example.com/items",
+                       auth=AuthSpec(kind="oauth2-client-credentials",
+                                     token_url="https://login.example.com/oauth/token",
+                                     client_id="my-client", client_secret="s3cret",
+                                     scope="read:items",                   # optional
+                                     audience="https://api.example.com"))  # optional
+
+result = execute(req)       # process-wide in-memory cache by default
+result.access_token         # the token used — a secret, mask it in logs
+
+cache = TokenCache()        # or a cache provided by the host
+result = execute(req, token_cache=cache)
+```
+
+The client id and secret go to the token endpoint as a `Basic` header (RFC 6749
+default); `client_auth="body"` puts them in the form body instead. The token
+endpoint follows the request options (timeout, TLS, proxy) but redirects are
+never followed there. Failures raise `OAuth2TokenError` with a stable `code` —
+`oauth2_token_http_error`, `oauth2_token_invalid_response` or
+`oauth2_token_unreachable` — and a message that never contains a secret.
+`auth_secrets()` returns the client secret; a Postman `oauth2` auth with
+`grant_type=client_credentials` maps automatically.
+
 ## Variables
 
 ```python
@@ -145,7 +203,7 @@ httpbin.org.
 ## Development
 
 ```bash
-python -m pytest               # 199 tests: tokenizer, parser, Postman, variables,
+python -m pytest               # 228 tests: tokenizer, parser, Postman, variables,
                                # globbing, cookies, Digest, execution, protocols,
                                # TLS/network options, OpenAPI
 ```
@@ -157,7 +215,8 @@ every push / PR. A version is published to PyPI by pushing a `vX.Y.Z` tag — se
 ## curl coverage
 
 - **HTTP/HTTPS**: request, body, multipart, globbing, redirects, retries,
-  timeout, Basic/Bearer/Digest auth, cookies (inline and Netscape files),
+  timeout, Basic/Bearer/Digest/API-key/OAuth2-client-credentials auth, cookies
+  (inline and Netscape files),
   variables — plus Postman import. See [docs/curl-use-cases.md](docs/curl-use-cases.md).
 - **Other protocols**: SMTP, FTP/FTPS, SFTP, SCP, POP3, IMAP, MQTT, TFTP, FILE,
   SMB, WebSocket. See [docs/protocols.md](docs/protocols.md).
